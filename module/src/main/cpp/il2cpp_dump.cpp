@@ -12,10 +12,13 @@
 #include <sstream>
 #include <fstream>
 #include <unistd.h>
+#include <fcntl.h>
+#include <cerrno>
 #include "xdl.h"
 #include "log.h"
 #include "il2cpp-tabledefs.h"
 #include "il2cpp-class.h"
+#include "game.h"
 
 #define DO_API(r, n, p) r (*n) p
 
@@ -24,6 +27,26 @@
 #undef DO_API
 
 static uint64_t il2cpp_base = 0;
+
+static std::string open_dump_file(const char *outDir) {
+    std::string pkg = GamePackageName;
+    std::vector<std::string> candidates = {
+            "/storage/emulated/0/Download/" + pkg + "_dump.cs",
+            "/sdcard/Download/" + pkg + "_dump.cs",
+            "/storage/emulated/0/Android/data/" + pkg + "/files/" + pkg + "_dump.cs",
+            std::string(outDir) + "/files/" + pkg + "_dump.cs",
+            std::string(outDir) + "/files/dump.cs",
+    };
+    for (const auto &path : candidates) {
+        int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) {
+            close(fd);
+            return path;
+        }
+        LOGW("cannot write %s: %s", path.c_str(), strerror(errno));
+    }
+    return {};
+}
 
 void init_il2cpp_api(void *handle) {
 #define DO_API(r, n, p) {                      \
@@ -416,14 +439,26 @@ void il2cpp_dump(const char *outDir) {
             }
         }
     }
-    LOGI("write dump file");
-    auto outPath = std::string(outDir).append("/files/dump.cs");
-    std::ofstream outStream(outPath);
+    auto outPath = open_dump_file(outDir);
+    if (outPath.empty()) {
+        LOGE("failed to open any dump output path");
+        return;
+    }
+    LOGI("write dump file: %s", outPath.c_str());
+    std::ofstream outStream(outPath, std::ios::out | std::ios::trunc);
+    if (!outStream.is_open()) {
+        LOGE("cannot open %s: %s", outPath.c_str(), strerror(errno));
+        return;
+    }
     outStream << imageOutput.str();
     auto count = outPuts.size();
     for (int i = 0; i < count; ++i) {
         outStream << outPuts[i];
     }
     outStream.close();
+    if (!outStream) {
+        LOGE("failed writing %s", outPath.c_str());
+        return;
+    }
     LOGI("dump done!");
 }

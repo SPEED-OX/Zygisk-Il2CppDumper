@@ -16,14 +16,37 @@ jobs:
           distribution: temurin
           java-version: 11
           cache: gradle
-      - run: |
+      - name: Build module
+        env:
+          PACKAGE_NAME: ${{ github.event.inputs.package_name }}
+        run: |
+          set -euo pipefail
           chmod +x ./gradlew
-          sed -i "s/moduleDescription = .*/moduleDescription = '${{ github.event.inputs.package_name }}'/g" module/build.gradle
-          sed -i "s/com.game.packagename/${{ github.event.inputs.package_name }}/g" module/src/main/cpp/game.h
+          if ! printf '%s' "$PACKAGE_NAME" | grep -Eq '^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$'; then
+            echo "Invalid package name: $PACKAGE_NAME" >&2
+            exit 1
+          fi
+          sed -i "s/com\.game\.packagename/$PACKAGE_NAME/g" module/src/main/cpp/game.h
+          sed -i "s/moduleDescription = .*/moduleDescription = 'Il2CppDumper for $PACKAGE_NAME'/" module.gradle
           ./gradlew :module:assembleRelease
+      - name: Verify module
+        env:
+          PACKAGE_NAME: ${{ github.event.inputs.package_name }}
+        run: |
+          set -euo pipefail
+          test -f out/magisk_module_release/module.prop
+          test -f out/magisk_module_release/META-INF/com/google/android/update-binary
+          test -f out/magisk_module_release/zygisk/arm64-v8a.so
+          grep -q "description=.*$PACKAGE_NAME" out/magisk_module_release/module.prop
+          unzip -l out/*.zip
+          for so in out/magisk_module_release/zygisk/*.so; do
+            if ! strings "$so" | grep -Fq "$PACKAGE_NAME"; then
+              echo "Package name missing from $so" >&2
+              exit 1
+            fi
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: zygisk-il2cppdumper
-          path: |
-            out/**/*.zip
-            module/build/outputs/**/*.zip
+          name: zygisk-il2cppdumper-${{ github.event.inputs.package_name }}
+          path: out/magisk_module_release/**
+          if-no-files-found: error

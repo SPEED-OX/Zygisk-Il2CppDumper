@@ -18,10 +18,12 @@
 #include <array>
 
 void hack_start(const char *game_data_dir) {
+    constexpr int kMaxWaitSeconds = 120;
     bool load = false;
-    for (int i = 0; i < 10; i++) {
+    for (int i = 0; i < kMaxWaitSeconds; i++) {
         void *handle = xdl_open("libil2cpp.so", 0);
         if (handle) {
+            LOGI("libil2cpp.so found after %d s", i);
             load = true;
             il2cpp_api_init(handle);
             il2cpp_dump(game_data_dir);
@@ -31,7 +33,7 @@ void hack_start(const char *game_data_dir) {
         }
     }
     if (!load) {
-        LOGI("libil2cpp.so not found in thread %d", gettid());
+        LOGI("libil2cpp.so not found after %d s in thread %d", kMaxWaitSeconds, gettid());
     }
 }
 
