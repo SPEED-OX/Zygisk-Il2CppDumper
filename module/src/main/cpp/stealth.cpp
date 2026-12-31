@@ -48,7 +48,7 @@ static bool is_hidden_name(const char *name) {
     return false;
 }
 
-static std::vector<Mapping> collect_hidden_mappings() {
+static std::vector<Mapping> collect_mappings(bool libdl_only) {
     std::vector<Mapping> result;
     FILE *fp = fopen("/proc/self/maps", "re");
     if (!fp) return result;
@@ -56,7 +56,8 @@ static std::vector<Mapping> collect_hidden_mappings() {
     char line[1024];
     while (fgets(line, sizeof(line), fp)) {
         if (!strchr(line, '/')) continue;
-        if (!is_hidden_name(line)) continue;
+        const bool is_libdl = strstr(line, "/libdl.so") != nullptr;
+        if (libdl_only ? !is_libdl : !is_hidden_name(line)) continue;
 
         unsigned long start = 0, end = 0;
         char perms[8] = {0};
@@ -89,6 +90,11 @@ static bool remap_one(const Mapping &m) {
     }
 
     memcpy(tmp, addr, size);
+    if (mprotect(tmp, size, m.prot) != 0) {
+        munmap(tmp, size);
+        if (m.prot != (m.prot & ~PROT_READ)) mprotect(addr, size, m.prot);
+        return false;
+    }
     void *moved = mremap(tmp, size, size, MREMAP_MAYMOVE | MREMAP_FIXED, addr);
     if (moved == MAP_FAILED) {
         munmap(tmp, size);
@@ -96,7 +102,6 @@ static bool remap_one(const Mapping &m) {
         return false;
     }
 
-    mprotect(addr, size, m.prot);
     __builtin___clear_cache(reinterpret_cast<char *>(m.start),
                             reinterpret_cast<char *>(m.end));
     return true;
@@ -155,17 +160,25 @@ static bool install_iterate_hook() {
 } // namespace
 
 void stealth_hide_injection() {
+    // First replace all hidden module mappings (including our own code) with
+    // anonymous copies.  libdl's text is remapped too so the inline hook below
+    // does not run afoul of SELinux execmod on file-backed writable mappings.
+    auto hidden_maps = collect_mappings(false);
+    size_t hidden = 0;
+    for (const auto &m : hidden_maps) {
+        if (remap_one(m)) hidden++;
+    }
+    auto libdl_maps = collect_mappings(true);
+    size_t libdl_remapped = 0;
+    for (const auto &m : libdl_maps) {
+        if (remap_one(m)) libdl_remapped++;
+    }
+
     bool hooked = false;
 #if defined(__aarch64__)
     hooked = install_iterate_hook();
 #endif
 
-    auto mappings = collect_hidden_mappings();
-    size_t hidden = 0;
-    for (const auto &m : mappings) {
-        if (remap_one(m)) hidden++;
-    }
-
     // Keep diagnostics neutral (tag comes from log.h).
-    LOGI("init ok (hidden=%zu hook=%d)", hidden, hooked ? 1 : 0);
+    LOGI("init ok (hidden=%zu libdl=%zu hook=%d)", hidden, libdl_remapped, hooked ? 1 : 0);
 }
