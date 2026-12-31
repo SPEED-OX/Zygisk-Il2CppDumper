@@ -16,9 +16,7 @@
 #include "And64InlineHook/And64InlineHook.hpp"
 
 #if defined(__aarch64__)
-// Dedicated 16 KiB executable page; the dl_iterate_phdr hook trampoline lives here.
-// It is inside the module's normal executable segment, so hiding the module's
-// mappings also hides the trampoline (no extra anonymous RWX mapping).
+// Fallback trampoline pool for devices whose bionic soinfo layout is unknown.
 __asm__(
     ".section .text.stealth_tramp,\"ax\",@progbits\n"
     ".balign 4096\n"
@@ -108,6 +106,126 @@ static bool remap_one(const Mapping &m) {
 }
 
 #if defined(__aarch64__)
+// ---------------------------------------------------------------------------
+// Bionic soinfo hiding
+//
+// Android 16 bionic stores shared objects in a singly-linked "solist" through
+// soinfo+0x28.  Removing hidden soinfo nodes keeps dl_iterate_phdr(), dladdr()
+// and debuggerd from seeing our module without patching libdl.so (patching
+// libdl made the game's import-target verification fail).
+// ---------------------------------------------------------------------------
+
+struct SoinfoEntry {
+    uintptr_t ptr;
+    bool hidden;
+    bool layout_ok;
+};
+
+struct CaptureState {
+    std::vector<SoinfoEntry> entries;
+};
+
+extern "C" int stealth_capture_cb_impl(struct dl_phdr_info *info,
+                                       size_t, void *data, void *soinfo) {
+    auto *state = static_cast<CaptureState *>(data);
+    bool ok = false;
+    if (info && soinfo) {
+        auto *p = static_cast<unsigned char *>(soinfo);
+        const auto *phdr = *reinterpret_cast<const uintptr_t *>(p + 0x00);
+        const auto phnum = *reinterpret_cast<const uint16_t *>(p + 0x08);
+        const auto base = *reinterpret_cast<const uintptr_t *>(p + 0xd0);
+        const auto name = *reinterpret_cast<const uintptr_t *>(p + 0xd8);
+        ok = phdr == reinterpret_cast<uintptr_t>(info->dlpi_phdr) &&
+             phnum == info->dlpi_phnum &&
+             base == static_cast<uintptr_t>(info->dlpi_addr) &&
+             name == reinterpret_cast<uintptr_t>(info->dlpi_name);
+    }
+    state->entries.push_back({reinterpret_cast<uintptr_t>(soinfo),
+                              info && is_hidden_name(info->dlpi_name), ok});
+    return 0;
+}
+
+__attribute__((naked)) static int stealth_capture_cb(struct dl_phdr_info *info,
+                                                     size_t size, void *data) {
+    __asm__ volatile(
+            "mov x3, x21\n"
+            "b stealth_capture_cb_impl\n");
+}
+
+static uintptr_t find_solist_global(uintptr_t head, uintptr_t tail) {
+    FILE *fp = fopen("/proc/self/maps", "re");
+    if (!fp) return 0;
+
+    uintptr_t found = 0;
+    char line[1024];
+    while (fgets(line, sizeof(line), fp)) {
+        if (!strstr(line, "linker64")) continue;
+        unsigned long start = 0, end = 0;
+        char perms[8] = {0};
+        if (sscanf(line, "%lx-%lx %7s", &start, &end, perms) != 3) continue;
+        if (!strchr(perms, 'w')) continue;
+        // solist_head/tail sit in linker's writable data segment.
+        uintptr_t first = (start + 7) & ~uintptr_t(7);
+        if (first < start + 8) first += 8;
+        for (uintptr_t p = first; p + 16 <= end; p += 8) {
+            auto *slot = reinterpret_cast<uintptr_t *>(p);
+            if (slot[0] == head && slot[-1] == tail) {
+                found = p;
+                break;
+            }
+        }
+        if (found) break;
+    }
+    fclose(fp);
+    return found;
+}
+
+static bool hide_from_linker(size_t *removed) {
+    CaptureState state;
+    dl_iterate_phdr(stealth_capture_cb, &state);
+    if (state.entries.empty()) return false;
+
+    size_t hidden_count = 0;
+    for (const auto &e : state.entries) {
+        if (!e.layout_ok || !e.ptr) return false;
+        if (e.hidden) hidden_count++;
+    }
+    if (hidden_count == 0) {
+        *removed = 0;
+        return true;
+    }
+
+    const uintptr_t old_head = state.entries.front().ptr;
+    const uintptr_t old_tail = state.entries.back().ptr;
+
+    uintptr_t prev_keep = 0;
+    uintptr_t new_head = 0;
+    for (const auto &e : state.entries) {
+        if (e.hidden) continue;
+        if (!new_head) new_head = e.ptr;
+        if (prev_keep) {
+            *reinterpret_cast<uintptr_t *>(prev_keep + 0x28) = e.ptr;
+        }
+        prev_keep = e.ptr;
+    }
+    if (!prev_keep || !new_head) return false;
+    *reinterpret_cast<uintptr_t *>(prev_keep + 0x28) = 0;
+
+    const uintptr_t head_global = find_solist_global(old_head, old_tail);
+    if (!head_global) return false;
+    if (new_head != old_head) {
+        *reinterpret_cast<uintptr_t *>(head_global) = new_head;
+    }
+    if (prev_keep != old_tail) {
+        *reinterpret_cast<uintptr_t *>(head_global - 8) = prev_keep;
+    }
+    *removed = hidden_count;
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Fallback dl_iterate_phdr hook for unknown bionic layouts
+// ---------------------------------------------------------------------------
 using IterAddrFn = int (*)(int (*)(struct dl_phdr_info *, size_t, void *), void *);
 
 static IterAddrFn g_orig_iterate = nullptr;
@@ -160,25 +278,28 @@ static bool install_iterate_hook() {
 } // namespace
 
 void stealth_hide_injection() {
-    // First replace all hidden module mappings (including our own code) with
-    // anonymous copies.  libdl's text is remapped too so the inline hook below
-    // does not run afoul of SELinux execmod on file-backed writable mappings.
+    // Replace hidden module mappings with anonymous copies first.
     auto hidden_maps = collect_mappings(false);
     size_t hidden = 0;
     for (const auto &m : hidden_maps) {
         if (remap_one(m)) hidden++;
     }
-    auto libdl_maps = collect_mappings(true);
-    size_t libdl_remapped = 0;
-    for (const auto &m : libdl_maps) {
-        if (remap_one(m)) libdl_remapped++;
-    }
 
+    size_t linkmap_hidden = 0;
     bool hooked = false;
 #if defined(__aarch64__)
-    hooked = install_iterate_hook();
+    bool linkmap_ok = hide_from_linker(&linkmap_hidden);
+    if (!linkmap_ok) {
+        // Unknown bionic layout: fall back to remapping libdl and hooking
+        // dl_iterate_phdr.
+        auto libdl_maps = collect_mappings(true);
+        for (const auto &m : libdl_maps) {
+            if (remap_one(m)) {}
+        }
+        hooked = install_iterate_hook();
+    }
 #endif
 
-    // Keep diagnostics neutral (tag comes from log.h).
-    LOGI("init ok (hidden=%zu libdl=%zu hook=%d)", hidden, libdl_remapped, hooked ? 1 : 0);
+    LOGI("init ok (hidden=%zu linkmap=%zu hook=%d)",
+         hidden, linkmap_hidden, hooked ? 1 : 0);
 }
