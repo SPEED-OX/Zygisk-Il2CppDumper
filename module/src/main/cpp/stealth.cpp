@@ -183,14 +183,26 @@ static uintptr_t find_solist_global(uintptr_t head, uintptr_t tail) {
 static bool hide_from_linker(size_t *removed) {
     CaptureState state;
     dl_iterate_phdr(stealth_capture_cb, &state);
-    if (state.entries.empty()) return false;
+    if (state.entries.empty()) {
+        LOGW("linkmap probe: no entries");
+        return false;
+    }
 
     size_t hidden_count = 0;
+    size_t bad_count = 0;
     for (const auto &e : state.entries) {
-        if (!e.layout_ok || !e.ptr) return false;
+        if (!e.layout_ok || !e.ptr) bad_count++;
         if (e.hidden) hidden_count++;
     }
+    if (bad_count) {
+        LOGW("linkmap probe: n=%zu hidden=%zu bad=%zu first=%p last=%p",
+             state.entries.size(), hidden_count, bad_count,
+             reinterpret_cast<void *>(state.entries.front().ptr),
+             reinterpret_cast<void *>(state.entries.back().ptr));
+        return false;
+    }
     if (hidden_count == 0) {
+        LOGI("linkmap probe: n=%zu no hidden entries", state.entries.size());
         *removed = 0;
         return true;
     }
@@ -212,7 +224,12 @@ static bool hide_from_linker(size_t *removed) {
     *reinterpret_cast<uintptr_t *>(prev_keep + 0x28) = 0;
 
     const uintptr_t head_global = find_solist_global(old_head, old_tail);
-    if (!head_global) return false;
+    if (!head_global) {
+        LOGW("linkmap probe: solist global not found head=%p tail=%p hidden=%zu",
+             reinterpret_cast<void *>(old_head), reinterpret_cast<void *>(old_tail),
+             hidden_count);
+        return false;
+    }
     if (new_head != old_head) {
         *reinterpret_cast<uintptr_t *>(head_global) = new_head;
     }
