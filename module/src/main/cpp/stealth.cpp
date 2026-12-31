@@ -1,4 +1,3 @@
-#define _GNU_SOURCE
 #include "stealth.h"
 
 #include <dlfcn.h>
@@ -131,7 +130,7 @@ extern "C" int stealth_capture_cb_impl(struct dl_phdr_info *info,
     bool ok = false;
     if (info && soinfo) {
         auto *p = static_cast<unsigned char *>(soinfo);
-        const auto *phdr = *reinterpret_cast<const uintptr_t *>(p + 0x00);
+        const auto phdr = *reinterpret_cast<const uintptr_t *>(p + 0x00);
         const auto phnum = *reinterpret_cast<const uint16_t *>(p + 0x08);
         const auto base = *reinterpret_cast<const uintptr_t *>(p + 0xd0);
         const auto name = *reinterpret_cast<const uintptr_t *>(p + 0xd8);
