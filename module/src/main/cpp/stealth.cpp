@@ -118,6 +118,13 @@ struct SoinfoEntry {
     uintptr_t ptr;
     bool hidden;
     bool layout_ok;
+    const char *name;
+    uintptr_t info_base;
+    uintptr_t so_base;
+    uintptr_t info_phdr;
+    uintptr_t so_phdr;
+    uint16_t info_phnum;
+    uint16_t so_phnum;
 };
 
 struct CaptureState {
@@ -139,8 +146,23 @@ extern "C" int stealth_capture_cb_impl(struct dl_phdr_info *info,
              base == static_cast<uintptr_t>(info->dlpi_addr) &&
              name == reinterpret_cast<uintptr_t>(info->dlpi_name);
     }
+    uintptr_t so_base = 0, so_phdr = 0;
+    uint16_t so_phnum = 0;
+    if (soinfo) {
+        auto *p = static_cast<unsigned char *>(soinfo);
+        so_phdr = *reinterpret_cast<const uintptr_t *>(p + 0x00);
+        so_phnum = *reinterpret_cast<const uint16_t *>(p + 0x08);
+        so_base = *reinterpret_cast<const uintptr_t *>(p + 0xd0);
+    }
     state->entries.push_back({reinterpret_cast<uintptr_t>(soinfo),
-                              info && is_hidden_name(info->dlpi_name), ok});
+                              info && is_hidden_name(info->dlpi_name), ok,
+                              info ? info->dlpi_name : nullptr,
+                              info ? static_cast<uintptr_t>(info->dlpi_addr) : 0,
+                              so_base,
+                              info ? reinterpret_cast<uintptr_t>(info->dlpi_phdr) : 0,
+                              so_phdr,
+                              info ? info->dlpi_phnum : 0,
+                              so_phnum});
     return 0;
 }
 
@@ -199,6 +221,15 @@ static bool hide_from_linker(size_t *removed) {
              state.entries.size(), hidden_count, bad_count,
              reinterpret_cast<void *>(state.entries.front().ptr),
              reinterpret_cast<void *>(state.entries.back().ptr));
+        for (size_t i = 0; i < state.entries.size(); ++i) {
+            const auto &e = state.entries[i];
+            if (e.layout_ok && e.ptr) continue;
+            LOGW("linkmap bad[%zu] so=%p info_base=%p so_base=%p info_phdr=%p so_phdr=%p phnum=%u/%u name=%s",
+                 i, reinterpret_cast<void *>(e.ptr),
+                 reinterpret_cast<void *>(e.info_base), reinterpret_cast<void *>(e.so_base),
+                 reinterpret_cast<void *>(e.info_phdr), reinterpret_cast<void *>(e.so_phdr),
+                 e.info_phnum, e.so_phnum, e.name ? e.name : "(null)");
+        }
         return false;
     }
     if (hidden_count == 0) {
