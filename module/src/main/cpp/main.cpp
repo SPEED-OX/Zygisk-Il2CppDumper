@@ -10,6 +10,7 @@
 #include "zygisk.hpp"
 #include "game.h"
 #include "log.h"
+#include "stealth.h"
 
 using zygisk::Api;
 using zygisk::AppSpecializeArgs;
@@ -32,6 +33,7 @@ public:
 
     void postAppSpecialize(const AppSpecializeArgs *) override {
         if (enable_hack) {
+            stealth_hide_injection();
             std::thread hack_thread(hack_prepare, game_data_dir, data, length);
             hack_thread.detach();
         }

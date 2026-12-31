@@ -14,6 +14,7 @@
 #include <jni.h>
 #include <thread>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <linux/unistd.h>
 #include <array>
 
@@ -189,6 +190,7 @@ bool NativeBridgeLoad(const char *game_data_dir, int api_level, void *data, size
 }
 
 void hack_prepare(const char *game_data_dir, void *data, size_t length) {
+    prctl(PR_SET_NAME, (unsigned long) "FinalizerWatchd", 0, 0, 0);
     LOGI("hack thread: %d", gettid());
     int api_level = android_get_device_api_level();
     LOGI("api level: %d", api_level);
