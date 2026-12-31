@@ -161,7 +161,7 @@ extern "C" int stealth_capture_cb_impl(struct dl_phdr_info *info,
                               so_base,
                               info ? reinterpret_cast<uintptr_t>(info->dlpi_phdr) : 0,
                               so_phdr,
-                              info ? info->dlpi_phnum : 0,
+                              static_cast<uint16_t>(info ? info->dlpi_phnum : 0),
                               so_phnum});
     return 0;
 }
