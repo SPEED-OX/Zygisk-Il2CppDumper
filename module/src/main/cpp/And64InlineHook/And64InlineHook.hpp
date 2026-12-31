@@ -27,7 +27,7 @@
  SOFTWARE.
  */
 #pragma once
-#define A64_MAX_BACKUPS 256
+#define A64_MAX_BACKUPS 4
 
 #ifdef __cplusplus
 extern "C" {

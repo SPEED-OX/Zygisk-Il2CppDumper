@@ -21,10 +21,10 @@
 // mappings also hides the trampoline (no extra anonymous RWX mapping).
 __asm__(
     ".section .text.stealth_tramp,\"ax\",@progbits\n"
-    ".balign 16384\n"
+    ".balign 4096\n"
     ".global stealth_trampoline_pool\n"
     "stealth_trampoline_pool:\n"
-    ".space 16384, 0\n"
+    ".space 4096, 0\n"
     ".previous\n"
 );
 extern "C" unsigned char stealth_trampoline_pool[];
@@ -136,7 +136,7 @@ static bool install_iterate_hook() {
 
     long page_size = sysconf(_SC_PAGESIZE);
     if (page_size <= 0) page_size = 16384;
-    const size_t pool_size = 16384;
+    const size_t pool_size = 4096;
     uintptr_t pool_page = reinterpret_cast<uintptr_t>(stealth_trampoline_pool) &
                           ~static_cast<uintptr_t>(page_size - 1);
     void *pool = reinterpret_cast<void *>(pool_page);
