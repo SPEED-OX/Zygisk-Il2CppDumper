@@ -158,12 +158,13 @@ static uintptr_t find_solist_global(uintptr_t head, uintptr_t tail) {
     uintptr_t found = 0;
     char line[1024];
     while (fgets(line, sizeof(line), fp)) {
-        if (!strstr(line, "linker64")) continue;
+        // solist_head/tail live in linker64's .bss, which bionic maps as
+        // [anon:.bss] right after the file-backed data segment.
+        if (!strstr(line, "linker64") && !strstr(line, "[anon:.bss]")) continue;
         unsigned long start = 0, end = 0;
         char perms[8] = {0};
         if (sscanf(line, "%lx-%lx %7s", &start, &end, perms) != 3) continue;
-        if (!strchr(perms, 'w')) continue;
-        // solist_head/tail sit in linker's writable data segment.
+        if (!strchr(perms, 'r') || !strchr(perms, 'w')) continue;
         uintptr_t first = (start + 7) & ~uintptr_t(7);
         if (first < start + 8) first += 8;
         for (uintptr_t p = first; p + 16 <= end; p += 8) {
